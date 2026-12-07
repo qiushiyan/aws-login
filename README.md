@@ -1,58 +1,56 @@
 # aws-login
 
-Signs the AWS CLI in to an IAM Identity Center session. Every profile on one
-`[sso-session]` shares its sign-in, so `aws-login` signs out and in only
-when the profile you name has no credentials, or when you ask for a new
-session with `--renew`. Signing in to a second account never signs the first
-one out.
+Signs the AWS CLI in to an IAM Identity Center session when the profile's
+sign-in no longer works, and otherwise leaves it alone. Every profile on one
+`[sso-session]` shares its sign-in, so signing in to a second account never
+signs the first one out.
 
 ```bash
-aws-login                     # planlab-prod, signed in only if it has no credentials
+aws-login                     # planlab-prod, signed in only if its sign-in no longer works
 aws-login planlab-personal    # any profile in ~/.aws/config
-aws-login --renew             # a new session with the full 8 hours
-aws-login --status            # identity and time left; exit 1 when nothing works
+aws-login --status            # identity; exit 1 when the sign-in no longer works
 ```
 
 `aws-login --help` is the full reference. `make install` puts the binary in
 `~/.local/bin`, and twin builds it on every machine (`twin tools install
-aws-login`). `docs/design.md` is for changing the tool: the session clocks,
-why it signs out when it does, and the behaviour callers rely on.
+aws-login`). `docs/design.md` is for changing the tool: the clocks a sign-in
+runs on, why it never signs out, and the behaviour callers rely on.
 
 ## Signing in
 
-- **Expect the passkey prompt after a sign-out.** The access portal is
-  signed out too. A run that only asks "Allow access" means the sign-out did
-  not reach AWS and the old session's end time still holds: check the
-  network before trusting the new token's clock.
-- **A failed sign-in leaves every profile without credentials**, since the
-  old session was already ended. Exit 1 tells an agent to escalate to a
-  person rather than retry.
+- **Expect a real sign-in about once a week.** A CLI sign-in ends with the
+  browser sign-in it was approved in, 7 days after the passkey for planlab;
+  until then the CLI renews its hourly token on its own. While the browser is
+  signed in, a sign-in asks only for "Allow access", or nothing.
+- **Machines approved in one browser end together.** The minis' device codes
+  are usually approved in the laptop's browser, so the week runs out for both
+  at once. To start a new week early, sign out of the access portal in that
+  browser, then run `aws-login` on each machine.
+- **Exit 1 is for a person.** Either the sign-in failed or this machine could
+  not reach AWS, and the error line says which; an agent escalates rather
+  than retries.
 - **Each machine signs in on its own.** Refresh tokens rotate, so two
-  machines cannot share a token cache or a stamp.
+  machines cannot share a token cache.
 
 ## Machines
 
 - **Laptop:** the browser flow opens Arc, which redirects to a listener on
   localhost. The Codex Desktop automation "Refresh planlab-prod AWS SSO"
   (`~/.codex/automations/refresh-planlab-prod-aws-sso/`, untracked) runs
-  every 8 hours: it runs `aws-login --status`, and `aws-login --renew` when
-  less than 2 hours remain, and drives 1Password and the "Allow access"
-  button by computer use. It must pass `--renew`: plain `aws-login` does
-  nothing while the session lives, and `aws sso login` refreshes the token
-  on the old session, so either leaves the 8 hours running from the last
-  real sign-in.
+  every 8 hours: `aws-login --status`, then `aws-login` when the sign-in has
+  ended, driving 1Password and the "Allow access" button by computer use. A
+  locked Mac stops it at the browser, and it reports that.
 - **The office minis:** `aws-login` uses the device-code flow there, since
   the laptop's browser cannot reach their localhost. Over SSH, dotfiles sets
   `BROWSER=browser-clip`, which sends the URL to the laptop's clipboard;
   paste it in any browser and approve.
 
-## Checking that a run started a new session
+## When the sign-in ends
 
-The access portal lists your active sessions with their start times (IAM
-Identity Center user guide, "Viewing and ending your active session").
-After a run that signed in, the list should show one session started at the
-time `aws-login` printed; a sign-in that reused the session leaves the old
-start time in place. `aws-login --status` then keeps the answer local.
+`aws-login` cannot see when the browser sign-in began. The access portal
+lists your active sessions with their start times (IAM Identity Center user
+guide, "Viewing and ending your active session"); the sign-in ends 7 days
+after its start.
 
 ## Console links
 

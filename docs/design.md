@@ -3,14 +3,14 @@
 ## Four clocks, and which one a sign-in resets
 
 - **Access token** (`~/.aws/sso/cache/<hash>.json`, `expiresAt`): one hour.
-  The CLI renews it on its own with the cached `refreshToken` the next time
-  a call needs it, which is why the file's `expiresAt` is about an hour
-  ahead of its last write and says nothing about when the sign-in ends.
+  The CLI renews it on its own with the cached `refreshToken` when a call
+  needs new role credentials, which is why the file's `expiresAt` says
+  nothing about when the sign-in ends.
 - **Browser sign-in** (AWS calls it the user interactive session): what you
   start by entering your passkey in the access portal. 8 hours by default,
-  15 minutes to 90 days at the admin's choice; planlab's is 7 days since
-  2026-10-08, set by Max on MAX-1437 for every user of the instance. This is
-  the clock that forces a sign-in.
+  15 minutes to 90 days at the admin's choice; planlab's is 7 days, set on
+  MAX-1437 for every user of the instance. This is the clock that forces a
+  sign-in.
 - **The CLI's sign-in** (the refresh token): approved in a browser, and
   bound to that browser's sign-in. "If you already have an active session,
   the existing session is reused and expires when the existing session
@@ -24,15 +24,10 @@
   answering; a tool that resolves credentials afresh, such as OpenTofu or an
   SDK, needs the renewal and fails.
 
-`aws sso logout` does not end the browser sign-in. The aws-login of
-2026-09 signed out before every sign-in to restart the clock, and three
-observations say it never did: the laptop automation's sign-ins after a
-sign-out finished with the Mac locked and nothing clicked, so the browser
-approved them on its existing sign-in; the mini's sign-in of 2026-11-29
-16:27, made right after a sign-out, ended on 2026-12-06 between 07:34 and
-13:52, under 7 days later; and that day the laptop's browser needed a
-passkey at 13:27, 25 minutes before the mini's renewal failed. To start a new week early, sign out of the access
-portal in the browser, then sign each machine in again.
+`aws sso logout` does not end the browser sign-in, so signing out before a
+sign-in cannot restart the clock; `docs/2026-12-07-sign-in-clocks.md` has
+the observations. To start a new week early, sign out of the access portal
+in the browser, then sign each machine in again.
 
 ## The decision it makes
 
@@ -46,12 +41,11 @@ The question is asked as a process with no cached credentials would ask it:
 `aws sts get-caller-identity` with `HOME` at a temporary directory whose
 `.aws` links every entry of `~/.aws` except `cli/`. Without the role
 credentials the CLI has to fetch new ones, which needs the access token,
-which needs a renewal once it is an hour old. Asking through the cache is
-how the 2026-09 check reported a sign-in that had ended as working
-(2026-12-06: OpenTofu failed while `aws` answered). The SSO token cache
-stays linked, so a renewal the check makes lands where every caller reads
-it. The answer can be up to an hour late: an access token issued before the
-sign-in ended works until its own hour is up. When `aws` cannot reach an
+which needs a renewal once it is an hour old. Asking through the cache
+reports a sign-in that has ended as working, while OpenTofu and the SDKs
+fail. The SSO token cache stays linked, so a renewal the check makes lands
+where every caller reads it. The answer can be up to an hour late: an access
+token issued before the sign-in ended works until its own hour is up. When `aws` cannot reach an
 endpoint (botocore's connection and timeout errors name the endpoint URL),
 the answer is unknown: the run stops with exit 1 and signs nothing in, since
 a sign-in needs the same network.
@@ -77,7 +71,4 @@ clikit release plus a `go.mod` bump, reviewed through the help pages
 
 The tool replaced `~/dotfiles/scripts/.local/bin/aws-login` (last at
 dotfiles 230e206d), and `testdata/compat` was first recorded from that
-script. The 2026-12-07 change removed the sign-out, `--renew`,
-`--session-hours`, `AWS_LOGIN_SESSION_HOURS` and the sign-in stamp under
-`~/.local/state/aws-login`, none of which could do what it promised, and
-re-recorded every case. A stamp left on disk is no longer read.
+script.
