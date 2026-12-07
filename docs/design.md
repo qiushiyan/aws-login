@@ -1,74 +1,83 @@
 # aws-login's design
 
-## Three clocks, and which one a sign-in resets
+## Four clocks, and which one a sign-in resets
 
 - **Access token** (`~/.aws/sso/cache/<hash>.json`, `expiresAt`): one hour.
-  The CLI refreshes it on its own with the cached `refreshToken`, which is
-  why the file's `expiresAt` is always about an hour ahead of its mtime and
-  says nothing about when the sign-in ends.
-- **Identity Center session** (AWS calls it the user interactive session):
-  8 hours by default, 15 minutes to 90 days at the admin's choice; planlab's
-  is 8 hours and not ours to change. Refresh works only while it lives; when
-  it ends, the next refresh fails and every profile on the `sso-session`
-  needs a new sign-in. This is the clock that forces the daily sign-ins.
+  The CLI renews it on its own with the cached `refreshToken` the next time
+  a call needs it, which is why the file's `expiresAt` is about an hour
+  ahead of its last write and says nothing about when the sign-in ends.
+- **Browser sign-in** (AWS calls it the user interactive session): what you
+  start by entering your passkey in the access portal. 8 hours by default,
+  15 minutes to 90 days at the admin's choice; planlab's is 7 days since
+  2026-10-08, set by Max on MAX-1437 for every user of the instance. This is
+  the clock that forces a sign-in.
+- **The CLI's sign-in** (the refresh token): approved in a browser, and
+  bound to that browser's sign-in. "If you already have an active session,
+  the existing session is reused and expires when the existing session
+  expires" (AWS CLI user guide, `cli-configure-sso-concepts`). Renewals work
+  until the browser sign-in ends; then the next renewal fails, for every
+  profile on the `sso-session` and every machine whose sign-in was approved
+  in that browser at once.
 - **Role credentials** (`~/.aws/cli/cache/`, from the permission set):
   issued per profile, up to 12 hours, and they keep working after the
-  session ends.
+  sign-in ends. A tool that reads them, such as `aws` itself, keeps
+  answering; a tool that resolves credentials afresh, such as OpenTofu or an
+  SDK, needs the renewal and fails.
 
-`aws sso login` alone does **not** restart the second clock while the
-browser is still signed in to the access portal: "If you already have an
-active session, the existing session is reused and expires when the
-existing session expires." A login that only shows "Allow access" hands the
-CLI a new token on the old session, and the 8 hours still run from the first
-sign-in. `aws sso logout` ends the session on AWS's side, so the sign-in
-after it is a real one, with the full duration. Sources, read 2026-09-28:
-the AWS CLI user guide `cli-configure-sso-concepts` (the reuse rule) and the
-SSO Portal API `Logout` reference (the server-side end).
+`aws sso logout` does not end the browser sign-in. The aws-login of
+2026-09 signed out before every sign-in to restart the clock, and three
+observations say it never did: the laptop automation's sign-ins after a
+sign-out finished with the Mac locked and nothing clicked, so the browser
+approved them on its existing sign-in; the mini's sign-in of 2026-11-29
+16:27, made right after a sign-out, ended on 2026-12-06 between 07:34 and
+13:52, under 7 days later; and that day the laptop's browser needed a
+passkey at 13:27, 25 minutes before the mini's renewal failed. To start a new week early, sign out of the access
+portal in the browser, then sign each machine in again.
 
 ## The decision it makes
 
-A run asks one question first: does the named profile get credentials
-(`aws sts get-caller-identity`)? If so, the session is alive and the run
-reports it, signing nothing in or out. If not, or with `--renew`, it runs
-`aws sso logout`, `aws sso login`, verifies, and stamps the sign-in time.
+A run asks one question first: does the profile's sign-in work? If so, it
+reports the identity and signs nothing in. If not, it runs `aws sso login`
+and asks again. Nothing is signed out: a sign-out cannot restart the clock,
+and it would throw away role credentials that still work for whatever is
+running on them.
 
-The sign-out precedes every sign-in, since it is what restarts the session
-clock. Its cost is that every profile on the session has no credentials
-between the two, and none at all if the sign-in fails. A profile that
-already works is therefore left alone: the planlab profiles share one
-session, and signing in to a second account must not sign the first one
-out. A renewal is asked for by name, with `--renew`.
+The question is asked as a process with no cached credentials would ask it:
+`aws sts get-caller-identity` with `HOME` at a temporary directory whose
+`.aws` links every entry of `~/.aws` except `cli/`. Without the role
+credentials the CLI has to fetch new ones, which needs the access token,
+which needs a renewal once it is an hour old. Asking through the cache is
+how the 2026-09 check reported a sign-in that had ended as working
+(2026-12-06: OpenTofu failed while `aws` answered). The SSO token cache
+stays linked, so a renewal the check makes lands where every caller reads
+it. The answer can be up to an hour late: an access token issued before the
+sign-in ended works until its own hour is up. When `aws` cannot reach an
+endpoint (botocore's connection and timeout errors name the endpoint URL),
+the answer is unknown: the run stops with exit 1 and signs nothing in, since
+a sign-in needs the same network.
 
-`internal/signin` owns that decision and the stamp
-(`$XDG_STATE_HOME/aws-login/<sso-session>`, Unix seconds and a newline, one
-per sso-session, since its profiles share one sign-in). `internal/awscli` is
-the only code that runs `aws`. `cmd/aws-login` translates flags.
+`internal/signin` owns that decision. `internal/awscli` is the only code
+that runs `aws`, and owns the temporary home. `cmd/aws-login` translates
+flags.
 
 ## Contracts
 
 The laptop's Codex automation (`README.md` § Machines says what it runs)
-reads the exit code and the `identity:` line. `TestCompat` pins stdout, stderr, the exit code,
-every aws call in order and the stamp for each case.
+reads the exit code and the `identity:` line. `TestCompat` pins stdout,
+stderr, the exit code and every aws call in order for each case; its stub
+answers `sts` from cached role credentials as the real CLI does, so a check
+that read them would fail `cached-credentials-only`.
 
 The command line runs on clikit: how help renders, how an argv error reads
 and which errors are usage errors belong to clikit. A change there is a
 clikit release plus a `go.mod` bump, reviewed through the help pages
 (`make golden`).
 
-## Differences from the shell script
+## History
 
 The tool replaced `~/dotfiles/scripts/.local/bin/aws-login` (last at
-dotfiles 230e206d). `testdata/compat` was first recorded from that script;
-every case kept its bytes except these:
-
-- An error line reads `aws-login: error: ...` rather than `aws-login: ...`.
-- A failed sign-in reports the exit status of `aws sso login`; the script
-  always printed `exit 0`.
-- An unknown profile lists the known ones on the error line, comma-separated,
-  then the usage line; still exit 2, nothing signed out.
-- Two profiles, or an unknown flag, get clikit's usage error; still exit 2.
-- `--status` and `--renew` together are a usage error; the script ignored
-  `--renew`.
-- `--session-hours` is a flag as well as `AWS_LOGIN_SESSION_HOURS`.
-- A stamp that cannot be written fails the run (exit 1) after the sign-in;
-  the script printed the shell's error and exited 0.
+dotfiles 230e206d), and `testdata/compat` was first recorded from that
+script. The 2026-12-07 change removed the sign-out, `--renew`,
+`--session-hours`, `AWS_LOGIN_SESSION_HOURS` and the sign-in stamp under
+`~/.local/state/aws-login`, none of which could do what it promised, and
+re-recorded every case. A stamp left on disk is no longer read.

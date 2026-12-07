@@ -1,7 +1,7 @@
-// Package awscli runs the aws command for aws-login. Queries keep their
-// stderr, as the shell script's 2>/dev/null did; the sign-out and sign-in
-// write to the caller's terminal, where the person signing in reads the
-// device code or the browser prompt.
+// Package awscli runs the aws command for aws-login. Queries drop their
+// stderr, as the shell script's 2>/dev/null did; the sign-in writes to the
+// caller's terminal, where the person signing in reads the device code or
+// the browser prompt.
 package awscli
 
 import (
@@ -9,15 +9,18 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
-// CLI runs aws from PATH. Stdin, Stdout and Stderr are what the sign-out and
-// sign-in inherit.
+// CLI runs aws from PATH. Stdin, Stdout and Stderr are what the sign-in
+// inherits; Home is the home directory whose ~/.aws the probe links.
 type CLI struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
+	Home           string
 }
 
 // query runs aws and returns its trimmed stdout; stderr is discarded.
@@ -48,14 +51,63 @@ func (c CLI) SSOSession(ctx context.Context, profile string) string {
 	return out
 }
 
-// Identity is the ARN the profile's credentials resolve to, or "" when the
-// profile cannot get credentials.
-func (c CLI) Identity(ctx context.Context, profile string) string {
-	out, err := c.query(ctx, "sts", "get-caller-identity", "--profile", profile, "--output", "text", "--query", "Arn")
+// ErrUnreachable: aws could not reach AWS, so whether the sign-in works is
+// unknown.
+var ErrUnreachable = errors.New("could not reach AWS")
+
+// Identity is the ARN the profile's credentials resolve to, "" when they do
+// not resolve, or ErrUnreachable when aws could not reach an endpoint. It
+// asks as a process with no cached credentials does, such as OpenTofu or an
+// SDK: aws runs with HOME at a temporary directory whose .aws links every
+// entry of ~/.aws except cli/, where the CLI caches role credentials. Those
+// outlive the sign-in by up to 12 hours, so asking through them would report
+// a sign-in that has ended as working. The SSO token cache stays linked: the
+// call renews the hourly token from the sign-in, and the renewal lands where
+// every other caller reads it.
+func (c CLI) Identity(ctx context.Context, profile string) (string, error) {
+	home, err := c.probeHome()
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return out
+	defer os.RemoveAll(home)
+	var out, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "aws", "sts", "get-caller-identity", "--profile", profile, "--output", "text", "--query", "Arn")
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if cmd.Run() != nil {
+		// botocore's connection and timeout errors all name the endpoint URL;
+		// an ended sign-in or a missing profile does not.
+		if strings.Contains(stderr.String(), "endpoint URL") {
+			return "", ErrUnreachable
+		}
+		return "", nil
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// probeHome makes the temporary home Identity runs aws in. The caller
+// removes it; RemoveAll removes the links, not what they point to.
+func (c CLI) probeHome() (string, error) {
+	home, err := os.MkdirTemp("", "aws-login-probe-")
+	if err != nil {
+		return "", err
+	}
+	dot := filepath.Join(home, ".aws")
+	if err := os.Mkdir(dot, 0o700); err != nil {
+		os.RemoveAll(home)
+		return "", err
+	}
+	entries, _ := os.ReadDir(filepath.Join(c.Home, ".aws")) // none: aws finds no config, as it would
+	for _, e := range entries {
+		if e.Name() == "cli" {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(c.Home, ".aws", e.Name()), filepath.Join(dot, e.Name())); err != nil {
+			os.RemoveAll(home)
+			return "", err
+		}
+	}
+	return home, nil
 }
 
 func (c CLI) passthrough(ctx context.Context, args ...string) error {
@@ -63,10 +115,6 @@ func (c CLI) passthrough(ctx context.Context, args ...string) error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
 	return cmd.Run()
 }
-
-// Logout runs aws sso logout, which ends the Identity Center session on
-// AWS's side and clears every profile's cached credentials.
-func (c CLI) Logout(ctx context.Context) error { return c.passthrough(ctx, "sso", "logout") }
 
 // LoginArgs are the arguments of aws sso login for profile.
 func LoginArgs(profile string, deviceCode, noBrowser bool) []string {

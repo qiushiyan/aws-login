@@ -1,0 +1,9 @@
+$ aws-login 
+--- stdout
+--- stderr
+aws-login: error: could not reach AWS, so the sign-in was not checked and nothing was signed in; check this machine's network
+--- exit 1
+--- aws calls
+configure list-profiles
+configure get sso_session --profile planlab-prod
+sts get-caller-identity --profile planlab-prod --output text --query Arn

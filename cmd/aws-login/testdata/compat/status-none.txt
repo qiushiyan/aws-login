@@ -8,4 +8,3 @@ credentials: none — run: aws-login planlab-prod
 configure list-profiles
 configure get sso_session --profile planlab-prod
 sts get-caller-identity --profile planlab-prod --output text --query Arn
---- stamps

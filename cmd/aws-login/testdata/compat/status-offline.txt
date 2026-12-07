@@ -1,0 +1,10 @@
+$ aws-login --status
+--- stdout
+profile:    planlab-prod (sso-session planlab)
+--- stderr
+aws-login: error: could not reach AWS, so the sign-in was not checked; check this machine's network
+--- exit 1
+--- aws calls
+configure list-profiles
+configure get sso_session --profile planlab-prod
+sts get-caller-identity --profile planlab-prod --output text --query Arn
